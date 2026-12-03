@@ -110,6 +110,90 @@ class DailyUpdateTests(unittest.TestCase):
         issue=self.issue();issue['product']['unselected']=copy.deepcopy(issue['product']['quick'])
         with self.assertRaises(site.ValidationError):self.publish(issue)
 
+    def featured_issue(self, *, with_lead=True):
+        issue = self.issue()
+        item = issue['product']['quick'].pop()
+        item.update(display={'points': [['', item['core']]], 'judgment': '可先了解其用途。'}, image=None)
+        if with_lead:
+            item['lead'] = {
+                'what': '一个值得初步了解的功能。',
+                'interest': '可以先看看它是否减少重复操作。',
+                'estimated_minutes': {'min': 5, 'max': 10, 'scope': site.LEAD_ESTIMATE_SCOPE},
+                'status': 'not_deeply_researched',
+                'limitations': ['开放范围尚未实测。'],
+                'relation': '与已确认的减少重复操作目标有关。',
+            }
+            item['sources'] = [{'text': '官方说明', 'url': 'https://example.org/guide#section'}]
+        issue['product']['featured'] = [item]
+        return issue
+
+    def test_lightweight_lead_and_legacy_featured_are_valid(self):
+        for with_lead in (True, False):
+            with self.subTest(with_lead=with_lead):
+                issue = self.featured_issue(with_lead=with_lead)
+                original = copy.deepcopy(issue)
+                self.assertEqual(site.validate_issue(issue, self.assets), {})
+                self.assertEqual(issue, original)
+        issue = self.featured_issue()
+        lead = issue['product']['featured'][0]['lead']
+        lead['limitations'] = []
+        del lead['relation']
+        self.assertEqual(site.validate_issue(issue, self.assets), {})
+
+    def test_lead_rejects_bad_content_types_and_research_status(self):
+        cases = [
+            ('what', ''), ('what', 7), ('interest', '  '), ('interest', None),
+            ('status', 'verified'), ('status', True),
+            ('limitations', '暂无'), ('limitations', [None]), ('limitations', [' ']),
+            ('relation', 3), ('relation', ''), ('estimated_minutes', '5–10'),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                issue = self.featured_issue()
+                issue['product']['featured'][0]['lead'][key] = value
+                with self.assertRaises(site.ValidationError):
+                    site.validate_issue(issue, self.assets)
+        for invalid in (None, [], '未深研'):
+            with self.subTest(lead=invalid):
+                issue = self.featured_issue()
+                issue['product']['featured'][0]['lead'] = invalid
+                with self.assertRaises(site.ValidationError):
+                    site.validate_issue(issue, self.assets)
+
+    def test_lead_time_range_requires_positive_integer_estimate_and_scope(self):
+        cases = [
+            {'min': True}, {'max': False}, {'min': '5'}, {'max': 10.5},
+            {'min': 0}, {'max': -1}, {'min': 11, 'max': 10},
+            {'scope': '安装并验证效果'}, {'scope': None},
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                issue = self.featured_issue()
+                issue['product']['featured'][0]['lead']['estimated_minutes'].update(changes)
+                with self.assertRaises(site.ValidationError):
+                    site.validate_issue(issue, self.assets)
+        for missing in ('min', 'max', 'scope'):
+            with self.subTest(missing=missing):
+                issue = self.featured_issue()
+                del issue['product']['featured'][0]['lead']['estimated_minutes'][missing]
+                with self.assertRaises(site.ValidationError):
+                    site.validate_issue(issue, self.assets)
+
+    def test_product_sources_reject_missing_text_and_unsafe_urls(self):
+        cases = [None, [], 'https://example.org', [None],
+                 [{'text': '', 'url': 'https://example.org'}],
+                 [{'text': 5, 'url': 'https://example.org'}],
+                 [{'text': '来源', 'url': 'javascript:alert(1)'}],
+                 [{'text': '来源', 'url': 'https://user:secret@example.org'}],
+                 [{'text': '来源', 'url': '/relative'}],
+                 [{'text': '来源', 'url': 'https://example.org/has space'}]]
+        for invalid in cases:
+            with self.subTest(sources=invalid):
+                issue = self.featured_issue()
+                issue['product']['featured'][0]['sources'] = invalid
+                with self.assertRaises(site.ValidationError):
+                    site.validate_issue(issue, self.assets)
+
     def test_dated_assets_preserve_history_even_if_source_filename_reused(self):
         images=self.assets/'assets';images.mkdir()
         path=images/'avatar.svg'

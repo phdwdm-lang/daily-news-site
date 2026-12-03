@@ -3,7 +3,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import daily_site as site
@@ -46,6 +48,9 @@ class WorkflowTests(unittest.TestCase):
             flow.init_run(runs_root=self.runs, date="2026-10-10", run_id="fixture")
         latest = Path(flow.init_run(runs_root=self.runs, run_id="latest")["run_dir"])
         self.assertEqual(flow.load(latest)["run"]["selection"], {"mode": "latest", "date": None})
+        self.assertEqual(flow.load(latest)["run"]["estimate_contract_version"], 1)
+        self.assertEqual(flow.load(latest)["run"]["presentation_contract_version"], 2)
+        self.assertEqual(flow.load(latest)["run"]["title_contract_version"], 1)
 
     def test_successful_resume_does_not_download_or_retimestamp(self):
         flow.collect(self.run, self.state, runner=self.runner)
@@ -55,6 +60,56 @@ class WorkflowTests(unittest.TestCase):
         self.assertCountEqual(self.calls, ["builders", "products"])
         self.assertEqual(self.state["branches"], previous)
         self.assertEqual(len(list((self.run / "attempts").iterdir())), 1)
+
+    def test_design_wait_does_not_block_required_source_collection(self):
+        self.state["run"]["design_contract_version"] = 2
+        started = threading.Event()
+        observed = []
+        def designer(_):
+            observed.append(started.wait(1))
+            return {"sources": {"designers": {"status": "partial"}}}
+        def required(command, **options):
+            started.set()
+            return self.runner(command, **options)
+        with patch("design_collect.collect", side_effect=designer):
+            result = flow.collect(self.run, self.state, runner=required)
+        self.assertEqual(observed, [True])
+        self.assertEqual(result["branches"]["builders"]["status"], "returned")
+        self.assertEqual(result["branches"]["products"]["status"], "returned")
+
+    def test_date_health_distinguishes_no_trigger_initialization_and_incomplete_run(self):
+        day = "2026-10-11"
+        self.assertEqual(flow.day_health(self.runs,day)["status"], "trigger_not_observed")
+        self.assertFalse((self.runs/day).exists())
+        with flow.day_lock(self.runs, day):
+            for _ in range(2):
+                flow.record_trigger(self.runs,"2026-10-11T00:00:10Z","Asia/Shanghai")
+        initializing = flow.day_health(self.runs,day)
+        self.assertEqual(initializing["status"], "initializing")
+        self.assertEqual(len(initializing["triggers"]), 1)
+        real = flow.start_daily(self.runs,"Asia/Shanghai",today=day)
+        # Holding the writer lock must not block a status check.
+        with flow.lock(Path(real["run_dir"])):
+            state = flow.day_health(self.runs,day)
+        self.assertEqual(state["status"],"pending")
+        self.assertEqual(state["last_event"]["kind"],"initialized")
+        self.assertFalse(state["online_checked"])
+
+    def test_optional_initial_failure_leaves_auditable_status_and_required_results(self):
+        import design_collect
+        import test_design_collect
+        day = "2026-10-10"
+        self.state["run"]["design_contract_version"] = 2
+        snapshot = {"schema_version":2, "date":day, "config":test_design_collect.config()}
+        design_collect.save(self.run/"design/config.json",snapshot)
+        with patch.object(flow,"now",return_value=day+"T00:15:00Z"), patch("design_collect.collect",side_effect=TimeoutError):
+            result = flow.collect(self.run,self.state,runner=self.runner)
+        self.assertEqual(result["branches"]["builders"]["status"],"returned")
+        self.assertEqual(result["branches"]["products"]["status"],"returned")
+        manifest = site.load_json(self.run/"design/manifest.json")
+        self.assertEqual(manifest["collection_error"],"TimeoutError")
+        self.assertEqual(manifest["sources"]["designers"]["status"],"failed")
+        self.assertTrue(all(person["coverage"]=="uncovered" for person in manifest["sources"]["designers"]["people"]))
 
     def test_failed_branch_only_retries_preserving_attempts(self):
         self.fail_products = True
@@ -159,3 +214,20 @@ class WorkflowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class OptionalDesignWorkflowTests(unittest.TestCase):
+    def test_new_data_run_freezes_design_config_without_core_or_personal_fetch(self):
+        import design_collect
+        import test_design_collect
+        with tempfile.TemporaryDirectory() as folder:
+            project=Path(folder)
+            design_collect.save(project/'.daily-news/design-sources.json',test_design_collect.config(False))
+            run=Path(flow.init_run(runs_root=project/'data/runs',date='2026-11-25',run_id='design-fixture',delivery='data')['run_dir'])
+            state=flow.load(run)
+            self.assertEqual(state['run']['design_contract_version'],1)
+            self.assertEqual(site.load_json(run/'design/config.json')['window']['start'],'2026-11-24T00:00:00+08:00')
+            # The optional collector is independently callable with no network or keychain.
+            design_collect.collect(run,key_loader=lambda ref:None)
+            packet=flow.packet(run,state)
+            self.assertEqual(set(packet['design_inputs']['sources']),{'designers','heydesigner','awwwards'})
+            self.assertTrue(all(row['status']=='not_configured' for row in packet['design_inputs']['sources'].values()))

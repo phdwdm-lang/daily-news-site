@@ -16,6 +16,7 @@ from typing import Any
 
 import daily_site as site
 import run_audit as gate
+import editorial_coverage as coverage
 
 
 def _inside(path: Path, root: Path, label: str, *, exists: bool = True) -> Path:
@@ -72,7 +73,8 @@ def create_audit(*, issue_path: Path, run_dir: Path, builders_raw: Path,
                  todo_page: Path | None = None, todo_source: Path | None = None,
                  context_snapshot: Path | None = None, bindings_path: Path,
                  output: Path, assets_root: Path = site.DEFAULT_ASSETS_ROOT,
-                 runs_root: Path = gate.DEFAULT_RUNS_ROOT) -> dict:
+                 runs_root: Path = gate.DEFAULT_RUNS_ROOT,
+                 editorial_path: Path | None = None) -> dict:
     root = runs_root.resolve()
     run_dir = run_dir.resolve()
     site.require(run_dir.is_relative_to(root) and run_dir.is_dir(), "run-dir 必须是 data/runs 内的运行目录")
@@ -81,9 +83,13 @@ def create_audit(*, issue_path: Path, run_dir: Path, builders_raw: Path,
     started = gate.timestamp(run.get("started_at"), "run.started_at")
     issue = site.obj(site.load_json(issue_path), "issue")
     site.require(run.get("date") == issue.get("date"), "run.json 日期与简报日期不一致")
+    editorial = coverage.validate_editorial(run_dir, issue, editorial_path)
     read_at = datetime.now(timezone.utc)
     site.require(read_at >= started, "run.started_at 晚于实际读取时间")
     legacy = todo_page is not None or todo_source is not None
+    import context_profile
+    if run.get("context_source_contract") == "dashi-taskboard-v1" or context_profile.requires_dashi(root.parent.parent, started):
+        site.require(not legacy, "当前Dashi输入禁止旧Page审计")
     site.require(not legacy or (todo_page is not None and todo_source is not None), "旧版审计必须同时提供todo-page和todo-source")
     site.require(not (legacy and context_snapshot is not None), "不能混用旧版待办与v2个人参考快照")
     if legacy:
@@ -91,15 +97,21 @@ def create_audit(*, issue_path: Path, run_dir: Path, builders_raw: Path,
         page_id = selected_page_id(page)
         reference = visualize_reference(page)
         source_record = file_record(todo_source, root)
-        tasks = gate.parse_tasks(Path(source_record["path"]).read_text(encoding="utf-8"))
+        task_snapshot = gate.parse_task_snapshot(Path(source_record["path"]).read_text(encoding="utf-8"))
+        tasks = task_snapshot["tasks"]
+        if task_snapshot["format"] == "baseline_tasks_v1":
+            site.require(task_snapshot.get("board_id") == page_id, "BASELINE 所属Page与选定来源不一致")
     else:
         context_snapshot = context_snapshot or run_dir / "context/snapshot.json"
         gate.context_snapshot(file_record(context_snapshot, root), root, started, run_id)
     bindings = site.obj(site.load_json(bindings_path), "bindings")
     record_path = run_dir / "todo-record.json"
     output = _inside(output, root, "审计输出", exists=False)
+    if editorial["status"] != "legacy":
+        site.require(output.is_relative_to(run_dir), "新契约审计输出必须保存在本运行内")
     inputs = {path.resolve() for path in (issue_path, builders_raw, todo_page, todo_source, context_snapshot,
                                          bindings_path, run_dir / "run.json") if path is not None}
+    inputs.update(editorial["paths"])
     site.require(record_path not in inputs and output not in inputs and output != record_path,
                  "审计/提取输出不能覆盖原始输入")
     products = site.array(bindings.get("products"), "bindings.products")
@@ -121,7 +133,12 @@ def create_audit(*, issue_path: Path, run_dir: Path, builders_raw: Path,
             row["evidence"] = file_record(evidence, root)
     if legacy:
         record = {"run_id": run_id, "page_id": page_id, "reference": reference,
-                  "read_at": read_at.isoformat(), "source_sha256": source_record["sha256"], "tasks": tasks}
+                  "read_at": read_at.isoformat(), "local_read_at": read_at.isoformat(),
+                  "read_at_scope": "local-preparation-not-remote-fetch",
+                  "page_sequence": page.get("metadata", {}).get("current_sequence"),
+                  "page_updated_at": page.get("metadata", {}).get("updated_at"),
+                  "source_sha256": source_record["sha256"], "tasks": tasks,
+                  "parser": {key: value for key, value in task_snapshot.items() if key != "tasks"}}
         site.write_file(record_path, site.canonical(record))
         personal = {"todo": {"page_id": page_id, "reference": reference,
                             "read_at": record["read_at"], "page": file_record(todo_page, root),
@@ -135,6 +152,16 @@ def create_audit(*, issue_path: Path, run_dir: Path, builders_raw: Path,
              "personal_bindings": site.array(bindings.get("personal_bindings"), "bindings.personal_bindings"),
              "media": {"products": products,
                        "avatars": missing_avatars}}
+    if editorial["status"] != "legacy":
+        audit["run"]["editorial_contract_version"] = 1
+        audit["editorial"] = {"contract_version": 1,
+            "run": file_record(editorial["paths"][0], root),
+            "ledger": file_record(editorial["paths"][1], root),
+            "sources": [file_record(path, root) for path in editorial["paths"][2:]]}
+    import design_contract
+    design_paths = design_contract.evidence(issue, run_dir, assets_root=assets_root)
+    if design_paths:
+        audit["design"] = {"files": [file_record(path, root) for path in design_paths]}
     site.write_file(output, site.canonical(audit))
     # Validation is authoritative. A failed preparation remains an input draft,
     # never a publication or successful sign-off.
@@ -189,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--context-snapshot", type=Path, help="默认RUN/context/snapshot.json，支持none/profile/context")
     create.add_argument("--bindings", type=Path, required=True)
     create.add_argument("--output", type=Path, required=True)
+    create.add_argument("--editorial", type=Path, help="新运行覆盖账本，默认 RUN/editorial.json")
     create.add_argument("--assets-root", type=Path, default=site.DEFAULT_ASSETS_ROOT)
     review = sub.add_parser("signoff", help="绑定已完成的 Ego 检查及截图；不自动生成验收结论或时间")
     review.add_argument("--issue", type=Path, required=True)
@@ -203,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
             result = create_audit(issue_path=args.issue, run_dir=args.run_dir, builders_raw=args.builders_raw,
                                   todo_page=args.todo_page, todo_source=args.todo_source,
                                   context_snapshot=args.context_snapshot,
-                                  bindings_path=args.bindings, output=args.output, assets_root=args.assets_root)
+                                  bindings_path=args.bindings, output=args.output, assets_root=args.assets_root,
+                                  editorial_path=args.editorial)
         else:
             result = signoff(issue_path=args.issue, audit_path=args.audit, preview_dir=args.preview_dir,
                              ego_check=args.ego_check, screenshot=args.screenshot, assets_root=args.assets_root)

@@ -404,3 +404,21 @@ class RunAuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuilderReferenceWordingTests(unittest.TestCase):
+    def fixtures(self):
+        raw={"status":"ok","x":[{"name":"Author","tweets":[{"url":"https://x.com/author/status/123","createdAt":"2026-10-21T12:00:00Z","text":"Instrumentation problem.","isQuote":True,"quotedTweetId":"122"}]}]}
+        issue={"output_contract_version":1,"builders":[{"author":"Author","one_sentence":"作者就一条引用内容留下短评。","paragraphs":["作者称这是观测埋点问题；被引用帖正文未返回，具体对象未知。"],"links":[{"url":"https://x.com/author/status/123"}],"publication":{"posts":[{"url":"https://x.com/author/status/123","published_at":"2026-10-21T12:00:00Z"}]}}]}
+        return issue,raw
+    def test_missing_parent_body_does_not_mean_missing_original_link(self):
+        issue,raw=self.fixtures()
+        self.assertEqual(gate.validate_builders(issue,raw),{"authors":1,"posts":1})
+    def test_false_missing_original_link_claim_is_rejected(self):
+        for phrase in ["没有原帖引用","缺少原帖链接","原帖 URL 不存在".replace(" ","")]:
+            issue,raw=self.fixtures();issue["builders"][0]["paragraphs"]=[phrase]
+            with self.subTest(phrase=phrase),self.assertRaisesRegex(site.ValidationError,"缺父帖正文"):
+                gate.validate_builders(issue,raw)
+    def test_reference_wording_check_does_not_rewrite_legacy_contract(self):
+        issue,raw=self.fixtures();issue.pop("output_contract_version");issue["builders"][0]["paragraphs"]=["没有原帖引用"]
+        self.assertEqual(gate.validate_builders(issue,raw)["posts"],1)

@@ -18,6 +18,7 @@ import sys
 import uuid
 
 import daily_site as site
+import dashi_context as dashi
 
 FACT_TYPES = ("role", "interest", "goal", "project", "experience", "task", "document")
 MODES = ("none", "profile", "context")
@@ -58,8 +59,11 @@ def validate_config(config):
         site.require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", source_id) is not None,
                      "context.source.id 只接受字母、数字、点、横线和下划线")
         ids.append(source_id)
-        site.require(source.get("kind") in ("local", "page"), "context.source.kind 必须为 local/page")
-        site.string(source.get("path"), "context.source.path")
+        site.require(source.get("kind") in ("local", "page", "dashi"), "context.source.kind 必须为 local/page/dashi")
+        if source["kind"] == "dashi":
+            dashi.validate_source(source)
+        else:
+            site.string(source.get("path"), "context.source.path")
         if source["kind"] == "page":
             site.string(source.get("page_id"), "context.source.page_id")
             timestamp(source.get("read_at"), "context.source.read_at")
@@ -74,6 +78,13 @@ def load_config(project):
     # Absence is an intentional generic default. An unreadable/malformed existing
     # configuration is an error; it is never silently treated as absent.
     return validate_config(site.load_json(path) if path.exists() or path.is_symlink() else default_config())
+
+
+def requires_dashi(project, started):
+    config = load_config(project)["context"]
+    activated = config.get("activated_at")
+    return (activated is not None and started >= timestamp(activated, "context.activated_at")
+            and any(row["kind"] == "dashi" for row in config.get("sources", [])))
 
 
 def _project_file(project, path):
@@ -214,6 +225,10 @@ def review_candidates(project, decisions_path):
 
 def source_facts(data, suffix, source_id, provenance):
     """Extract selected evidence without pretending it was a confirmed profile."""
+    if provenance.get("kind") == "dashi":
+        value = dashi.validate(json.loads(data))
+        site.require(value["fetched_at"] == provenance["read_at"], "Dashi读取时间与证据不一致")
+        return dashi.facts(value, source_id, provenance)
     text = data.decode("utf-8")
     if suffix.lower() in (".md", ".markdown", ".txt"):
         rows = [{"type": "document", "text": text}] if text.strip() else []
@@ -260,13 +275,14 @@ def snapshot(project, run_dir, *, refresh=False):
     captured_at = now()
     site.require(timestamp(captured_at, "captured_at") >= started, "运行开始时间晚于实际读取")
     temporary = run_dir / (".context-" + uuid.uuid4().hex)
-    temporary.mkdir()
+    temporary.mkdir(mode=0o700)
     records, facts, errors = [], [], []
     context = config["context"]
     mode, effective = context["mode"], context["mode"]
 
     def record(name, data):
         site.write_file(temporary / name, data)
+        (temporary / name).chmod(0o600)
         # Relative records remain verifiable when an explicit refresh archives
         # the entire previous snapshot directory unchanged.
         return {"path": name, "sha256": site.sha256(data)}
@@ -287,8 +303,13 @@ def snapshot(project, run_dir, *, refresh=False):
             site.require(bool(context.get("sources")), "context 模式没有明确选择的参考源")
             for source in context["sources"]:
                 try:
-                    original = _project_file(project, source["path"])
-                    data = original.read_bytes()
+                    if source["kind"] == "dashi":
+                        original = Path(source["cli"][-1])
+                        data = site.canonical(dashi.collect(source))
+                        read_at = json.loads(data)["fetched_at"]
+                    else:
+                        original = _project_file(project, source["path"])
+                        data = original.read_bytes()
                     if source["kind"] == "page":
                         read_at = source["read_at"]
                         site.require(started <= timestamp(read_at, "page.read_at") <= timestamp(captured_at, "captured_at"),
@@ -296,13 +317,13 @@ def snapshot(project, run_dir, *, refresh=False):
                         site.require(source["page_id"] in data.decode("utf-8"), "Page 证据不含所选 page_id")
                         if source.get("reference"):
                             site.require(source["reference"] in data.decode("utf-8"), "Page 证据不含所选 reference")
-                    else:
+                    elif source["kind"] != "dashi":
                         read_at = captured_at
                     provenance = {"kind": source["kind"], "reference": source.get("reference", str(original)), "read_at": read_at}
                     if source.get("activity_at") is not None:
                         timestamp(source["activity_at"], "source.activity_at")
                         provenance["activity_at"] = source["activity_at"]
-                    suffix = original.suffix.lower() or ".json"
+                    suffix = ".json" if source["kind"] == "dashi" else (original.suffix.lower() or ".json")
                     derived = source_facts(data, suffix, source["id"], provenance)
                     records.append({"id": source["id"], "kind": source["kind"], "original_path": str(original),
                                     "suffix": suffix, "read_at": read_at, "provenance": provenance,
@@ -315,11 +336,18 @@ def snapshot(project, run_dir, *, refresh=False):
                 site.require(fallback != "error", "个人参考源不可读；按配置停止：" + "; ".join(row["error"] for row in errors))
                 effective = fallback
                 facts = [fact for fact in facts if fact["status"] == "confirmed"] if fallback == "profile" else []
+        captured_at = now()
         value = {"schema_version": 1, "run_id": run["id"], "captured_at": captured_at,
                  "mode": mode, "effective_mode": effective, "config": config_record,
                  "profile": profile_record, "sources": records, "source_errors": errors, "facts": facts}
+        if any(source["kind"] == "dashi" for source in context.get("sources", [])):
+            task_sources = [json.loads((temporary / row["file"]["path"]).read_bytes()) for row in records if row["kind"] == "dashi"]
+            value["task_followups"] = dashi.followups(task_sources, errors)
+            value["followups"] = record("followups.json", site.canonical(value["task_followups"]))
+            value["followups_markdown"] = record("followups.md", dashi.render_followups(value["task_followups"]).encode("utf-8"))
         site.require(len({fact["id"] for fact in facts}) == len(facts), "个人参考事实 ID 冲突")
         site.write_file(temporary / "snapshot.json", site.canonical(value))
+        (temporary / "snapshot.json").chmod(0o600)
         # Explicit refresh is retained for audit/history, never silently replaced.
         if target.exists():
             history = run_dir / "context-history"

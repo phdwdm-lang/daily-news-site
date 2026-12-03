@@ -14,7 +14,10 @@ import subprocess
 import sys
 import tempfile
 
-CORE = ("daily_site.py", "workflow.py", "prepare_audit.py", "run_audit.py", "assets.py", "render_issue.py", "personal_renderer.py", "context_profile.py")
+CORE = ("daily_site.py", "workflow.py", "prepare_audit.py", "run_audit.py", "assets.py", "context_profile.py",
+        "prepare_data_update.py", "upload_issue.mjs", "site_access.mjs",
+        "reading_contract.py", "design_contract.py", "design_collect.py", "design_network.py", "public_fetch.py", "dashi_context.py")
+SNAPSHOT_CORE = ("render_issue.py", "personal_renderer.py")
 NETWORK = (
     ("rundown", "https://rss.beehiiv.com/feeds/2R3C6Bt5wj.xml"),
     ("tldr", "https://tldr.tech/ai/archives"),
@@ -76,7 +79,27 @@ def network_probe(source: tuple[str, str]) -> dict:
     return {"source": name, "url": url, "status": "ok" if code == 0 and result.get("ok") else "warning", **result}
 
 
-def diagnose(project: Path | None = None, *, network: bool = False, ego_command: str = "ego-browser") -> dict:
+def legacy_workspace(project: Path) -> bool:
+    """Recognize an existing v1 project using metadata, never private content.
+
+    A random directory or a damaged new installation must not be mistaken for
+    a legacy project. Its Page/HTML evidence is checked later by the input gate.
+    """
+    config = project / ".daily-news/config.json"
+    if config.exists() or config.is_symlink() or (project / ".daily-news/install.json").exists():
+        return False
+    if not all((project / "scripts" / name).is_file() for name in CORE):
+        return False
+    if not any((project / name).is_file() for name in ("AGENTS.md", "运行说明.md")):
+        return False
+    issues = project / "data/issues"
+    return issues.is_dir() and any(path.is_file() and not path.is_symlink()
+                                  for path in issues.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json"))
+
+
+def diagnose(project: Path | None = None, *, network: bool = False, ego_command: str = "ego-browser", delivery: str = "data") -> dict:
+    if delivery not in ("data", "snapshot"):
+        raise ValueError("Delivery must be data or snapshot")
     package = Path(__file__).resolve().parents[1]
     if project is None and (package / "scripts/daily_site.py").is_file():
         project = package
@@ -90,7 +113,7 @@ def diagnose(project: Path | None = None, *, network: bool = False, ego_command:
     add("platform", "ok" if system == "Darwin" else "error" if system == "Windows" else "warning",
         "macOS is the validated first-release platform." if system == "Darwin" else
         "Native Windows is unsupported (Unix locks and symlinks required)." if system == "Windows" else
-        "Unix may work, but this release has not completed Linux/WSL browser acceptance.")
+        "Unix may work, but this release has not completed the full Linux/WSL workflow.")
     add("python", "ok" if sys.version_info >= (3, 11) else "error", platform.python_version() + "; supported release requires Python >=3.11")
     code, version = command_output(["node", "--version"])
     try:
@@ -100,16 +123,21 @@ def diagnose(project: Path | None = None, *, network: bool = False, ego_command:
     add("node", "ok" if code == 0 and node_major >= 18 else "error", version or "Node.js >=18 is required")
     code, curl = command_output(["curl", "--version"])
     add("curl", "ok" if code == 0 else "error", curl.splitlines()[0] if curl else "curl is required for selected image downloads")
-    missing = [name for name in CORE if not (template / "scripts" / name).is_file()]
+    required = CORE + SNAPSHOT_CORE if delivery == "snapshot" else CORE
+    missing = [name for name in required if not (template / "scripts" / name).is_file()]
     add("template", "error" if missing else "ok", "Missing core files: " + ", ".join(missing) if missing else "Complete project runtime present")
-    vendor = template / "resources/vendor/alpine.min.js"
-    add("vendor", "ok" if vendor.is_file() and vendor.stat().st_size > 1000 else "error", "Bundled Alpine is required for the page controls")
+    if delivery == "snapshot":
+        vendor = template / "resources/vendor/alpine.min.js"
+        add("vendor", "ok" if vendor.is_file() and vendor.stat().st_size > 1000 else "error", "Bundled Alpine is needed only for historical HTML snapshot controls")
     fs = filesystem_probe(template if template.exists() else template.parent)
     add("filesystem", fs["status"], fs["detail"])
     if project:
         config_file = template / ".daily-news/config.json"
         if not config_file.is_file():
-            add("configuration", "error", "Workspace is not initialized: .daily-news/config.json is missing")
+            if legacy_workspace(template):
+                add("configuration", "legacy", "Existing v1 workspace detected from its core scripts, project instructions and dated issues. Keep the original Page/HTML source and task_ids protocol; manually confirm this run's source evidence. No setup or none configuration was created, and no task content was read.")
+            else:
+                add("configuration", "error", "Workspace is not initialized or its configuration is damaged: .daily-news/config.json is missing")
         else:
             try:
                 module_path = template / "scripts/context_profile.py"
@@ -132,14 +160,18 @@ def diagnose(project: Path | None = None, *, network: bool = False, ego_command:
                         add("profile", "ok", "No confirmed profile facts yet; empty personalization is supported")
             except (OSError, ValueError, KeyError, ImportError, AttributeError) as exc:
                 add("configuration", "error", "Configuration validation failed: " + str(exc))
-    ego = shutil.which(ego_command)
-    if ego:
-        code, output = command_output([ego, "nodejs", "-e", 'console.log(JSON.stringify({taskSpace:typeof taskSpace==="function"}))'])
-        runtime_ready = code == 0 and '"taskSpace":true' in output.replace(" ", "")
-        add("ego_runtime", "ok" if runtime_ready else "warning", "Ego command runtime exposes taskSpace; actual browser connection must be checked during candidate review." if runtime_ready else "Ego executable exists but its browser runtime was not confirmed (exit code " + str(code) + "). Check app connection and host/sandbox permissions; actual candidate review is still required.")
+    if delivery == "snapshot":
+        ego = shutil.which(ego_command)
+        if ego:
+            code, output = command_output([ego, "nodejs", "-e", 'console.log(JSON.stringify({taskSpace:typeof taskSpace==="function"}))'])
+            runtime_ready = code == 0 and '"taskSpace":true' in output.replace(" ", "")
+            add("ego_runtime", "ok" if runtime_ready else "warning", "Historical snapshot review: Ego runtime found; actual candidate review is still required." if runtime_ready else "Historical snapshot review: Ego browser connection was not confirmed.")
+        else:
+            add("ego_runtime", "warning", "Historical snapshot review needs a connected Ego browser; data delivery does not.")
+        add("host_visual_tools", "manual", "Historical HTML snapshots require actual candidate checks, screenshots and image viewing.")
     else:
-        add("ego_runtime", "warning", "Ego browser command was not found; install/connect it before candidate sign-off, or use the host's supported Ego tool.")
-    add("host_visual_tools", "manual", "Agent host must expose image viewing and a connected Ego browser. CLI checks cannot prove visual understanding or actual browser review; publishing still requires real candidate checks and screenshots.")
+        add("host_visual_tools", "manual", "Agent host must provide image viewing for content and identity checks. Data delivery requires no browser or page screenshots.")
+        add("website_data_api", "manual", "Connect a separately configured website data API and its own credential before submission; initializing a data workspace does not create a website.")
     sources = []
     if network and node_major >= 18:
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -151,7 +183,8 @@ def diagnose(project: Path | None = None, *, network: bool = False, ego_command:
         add("network", "unchecked", "Use --network to test the six public source endpoints with Node fetch.")
     status = "blocked" if any(row["status"] == "error" for row in checks) else "needs_host_confirmation"
     return {"status": status, "checks": checks, "sources": sources,
-            "browser_review_verified": False, "changes": "temporary filesystem probe only; no installation, hosting or scheduling"}
+            "delivery": delivery, "browser_required": delivery == "snapshot", "browser_review_verified": False,
+            "data_submission_verified": False, "changes": "temporary filesystem probe only; no installation, hosting or scheduling"}
 
 
 def main() -> int:
@@ -159,9 +192,10 @@ def main() -> int:
     parser.add_argument("--project", type=Path)
     parser.add_argument("--network", action="store_true")
     parser.add_argument("--ego-command", default="ego-browser", help="executable name/path, not a shell command")
+    parser.add_argument("--delivery", choices=("data", "snapshot"), default="data", help="snapshot is only for legacy HTML archive maintenance")
     args = parser.parse_args()
     try:
-        result = diagnose(args.project, network=args.network, ego_command=args.ego_command)
+        result = diagnose(args.project, network=args.network, ego_command=args.ego_command, delivery=args.delivery)
     except (OSError, ValueError) as exc:
         result = {"status": "blocked", "message": str(exc)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
