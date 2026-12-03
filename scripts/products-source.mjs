@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Standalone public newsletter collector. No external packages or sibling skills. */
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -70,6 +71,34 @@ function absolute(value, base) {
 function textOf(html) {
   return decode(html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '').replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, '').replace(/<!--[\s\S]*?-->/g, '').replace(/<\/(?:p|div|li|h[1-6]|section|article|tr|main)>|<br\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[\t\r ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+export function extractCommercialDisclosures(html, base, bodyText = textOf(html)) {
+  const full = textOf(html), mapped = new Map();
+  // Keep explicit sponsorship markers with the linked item, including stars in nested tags.
+  const blocks = [...html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi),
+                  ...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/gi)];
+  for (const match of blocks) {
+    const block = textOf(match[1]);
+    if (block.length > 2200) continue;
+    const star = /\*/.test(block), sponsorLegend = /\*\s*(?:sponsored\s+listing|sponsored|paid\s+placement)/i.test(full);
+    const coupon = /(?:use\s+(?:the\s+)?code|coupon|first\s+month\s+on\s+us|discount\s+code)/i.test(block);
+    for (const anchor of match[1].matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+      const a = attrs(anchor[1]), url = absolute(a.href, base), title = textOf(anchor[2]);
+      if (!url || !title) continue;
+      const promoURL = /(?:[?&]shad=1(?:&|$)|[?&]utm_medium=(?:paid|sponsored)(?:&|$))/i.test(url);
+      const label = /(?:sponsored\s+(?:listing|by)|paid\s+placement|advertisement)/i.test(block);
+      const signals = [star && sponsorLegend ? 'star_with_sponsored_legend' : null, coupon ? 'coupon_or_offer' : null,
+                       promoURL ? 'promotional_redirect' : null, label ? 'explicit_sponsor_label' : null].filter(Boolean);
+      if (!signals.length && !star) continue;
+      const kind = signals.length ? (signals.includes('star_with_sponsored_legend') || label ? 'sponsored' : 'promotion') : 'review_required';
+      const body_lines = bodyText.split('\n').flatMap((line, i) => line.includes(title) ? [i+1] : []);
+      const row = {url, title, kind, signals, marker: star ? '*' : null, text_excerpt: block, body_lines};
+      const previous = mapped.get(url);
+      if (!previous || previous.kind === 'review_required' && kind !== 'review_required') mapped.set(url,row);
+    }
+  }
+  return [...mapped.values()];
+}
+
 function metadata(html, base) {
   const meta = {};
   for (const m of html.matchAll(/<meta\b[^>]*>/gi)) { const a = attrs(m[0]); if (a.content && (a.property || a.name)) meta[a.property || a.name] = a.content; }
@@ -267,7 +296,7 @@ async function collectSource(source, dir, selection, fetchImpl) {
     const scope = source.id === 'superhuman' ? regionById(body, 'content-blocks') : null;
     const text = textOf(scope || body);
     await writeFile(join(dir, 'body.txt'), text + '\n');
-    await writeJson(join(dir, 'extracted.json'), { ...extraction, extraction_scope: scope ? 'content-blocks HTML region' : source.id === 'rundown' ? 'RSS content or fallback HTML; inspect acquisition_path' : 'visible HTML document; editorial scope review required', body_characters: text.length, publication_metadata: issue.published_at, issue_url: issue.url, selection, text_tail: text.slice(-1500), image_policy: 'metadata_only_select_before_download' });
+    await writeJson(join(dir, 'extracted.json'), { ...extraction, extraction_contract_version: 1, raw_html_sha256: createHash('sha256').update(body).digest('hex'), commercial_disclosures: extractCommercialDisclosures(scope || body, issue.url, text), extraction_scope: scope ? 'content-blocks HTML region' : source.id === 'rundown' ? 'RSS content or fallback HTML; inspect acquisition_path' : 'visible HTML document; editorial scope review required', body_characters: text.length, publication_metadata: issue.published_at, issue_url: issue.url, selection, text_tail: text.slice(-1500), image_policy: 'metadata_only_select_before_download' });
     const pubTime = publicationTime(issue.published_at, selection);
     Object.assign(status, { state: text.length ? 'fetched' : 'partial', completeness: 'needs_editorial_completeness', latest_confirmation: selection.mode === 'as-of' ? 'latest_eligible_in_discovered_publisher_material' : source.id === 'superhuman' && !status.acquisition_path.includes('json') ? 'needs_editorial_latest_check' : 'discovered_from_current_publisher_entry', issue_url: issue.url, issue_title: issue.title || extraction.title, published_at: issue.published_at, publication_date: Number.isFinite(pubTime) ? new Intl.DateTimeFormat('en-CA', { timeZone: selection.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(pubTime)) : null, body_characters: text.length, headings: extraction.headings, link_count: extraction.links.length, image_candidate_count: extraction.image_candidates.length, editorial_check_required: ['Read full body and headings', 'Confirm ending and absence of truncation/paywall', 'Confirm exact issue date and latest eligible public issue', 'Record full/partial/summary/unavailable with evidence before selection'] });
     if (selection.mode === 'as-of' && status.publication_date < selection.date) status.blockers.push(`No same-day issue was discovered; using actual publication date ${status.publication_date}.`);

@@ -12,9 +12,12 @@ import sys
 import tempfile
 from zoneinfo import ZoneInfo
 
-VERSION = "1.0.0"
+VERSION = "1.2.2"
 MARKER = ".daily-news/install.json"
 RUNTIME_FILES = ("collect.mjs", "builders-source.mjs", "products-source.mjs", "setup.py", "doctor.py")
+DATA_FILES = ("daily_site.py", "workflow.py", "prepare_audit.py", "run_audit.py", "editorial_coverage.py", "output_contract.py", "assets.py", "context_profile.py",
+              "prepare_data_update.py", "upload_issue.mjs", "verify_published_edition.mjs", "check_edition_markup.py", "site_access.mjs",
+              "reading_contract.py", "design_contract.py", "design_collect.py", "design_network.py", "public_fetch.py", "dashi_context.py")
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -46,7 +49,9 @@ def initialize(workspace: Path, *, package: Path | None = None) -> dict:
             raise ValueError("The selected directory already exists; choose a new workspace. Nothing was overwritten.") from None
         if saved.get("application") != "daily-news-site" or saved.get("schema_version") != 1:
             raise ValueError("Existing directory is not a supported initialized workspace. Nothing was overwritten.")
-        required = (".daily-news/config.json", ".daily-news/profile.json", "scripts/daily_site.py", "resources/vendor/alpine.min.js")
+        # Older initialized workspaces remain untouched; an update must never
+        # silently replace their source evidence, preferences or history.
+        required = (".daily-news/config.json", ".daily-news/profile.json", "scripts/daily_site.py")
         if not all((target / name).is_file() for name in required):
             raise ValueError("Existing workspace is incomplete; setup will not repair or overwrite it automatically.")
         return {"status": "unchanged", "workspace": str(target), "message": "Existing workspace preserved, including all preferences and personal context."}
@@ -54,7 +59,7 @@ def initialize(workspace: Path, *, package: Path | None = None) -> dict:
     template = source / "assets/project-template"
     if not template.is_dir() or not (source / "SKILL.md").is_file():
         raise ValueError("Clean project template is missing. Use the complete release, not only SKILL.md.")
-    for name in ("scripts/daily_site.py", "resources/vendor/alpine.min.js"):
+    for name in ("scripts/" + item for item in DATA_FILES):
         if not (template / name).is_file():
             raise ValueError("Project template is incomplete: " + name)
     if any(path.is_symlink() for path in template.rglob("*")):
@@ -69,6 +74,10 @@ def initialize(workspace: Path, *, package: Path | None = None) -> dict:
         for directory in ("agents", "references", "resources", "licenses"):
             if (source / directory).is_dir():
                 shutil.copytree(source / directory, bundled / directory)
+        renderer = bundled / "assets/site-template/web"
+        renderer.mkdir(parents=True)
+        for name in ("site.js", "people.js"):
+            shutil.copy2(source / "assets/site-template/web" / name, renderer / name)
         (bundled / "scripts").mkdir()
         for name in RUNTIME_FILES:
             if not (source / "scripts" / name).is_file():
@@ -77,7 +86,7 @@ def initialize(workspace: Path, *, package: Path | None = None) -> dict:
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
             if (source / name).is_file():
                 shutil.copy2(source / name, bundled / name)
-        for directory in ("data/issues", "data/runs", "site", "resources/assets/cache"):
+        for directory in ("data/issues", "data/runs", "resources/assets/cache"):
             (stage / directory).mkdir(parents=True, exist_ok=True)
         write_json(stage / ".daily-news/config.json", {
             "schema_version": 1, "context": {"mode": "none", "profile_path": ".daily-news/profile.json", "sources": [], "fallback": "error"},
@@ -106,7 +115,8 @@ def initialize(workspace: Path, *, package: Path | None = None) -> dict:
         if stage.exists():
             shutil.rmtree(stage)
     return {"status": "initialized", "workspace": str(target), "context_mode": "none", "theme": theme,
-            "next": "Run scripts/doctor.py --project WORKSPACE; then ask the agent to update today's briefing."}
+            "website": "not-configured",
+            "next": "Run scripts/doctor.py --project WORKSPACE; collect and prepare briefing data. Connect a separately configured website data API before submission; setup does not create or host a website."}
 
 
 def main() -> int:

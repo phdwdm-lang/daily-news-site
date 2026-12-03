@@ -1,10 +1,10 @@
 # 首次使用与个人资料
 
-新实例首次使用、修改个人资料或连接动态来源时读本文件；已有工程缺少 `.daily-news/config.json` 时，依主入口的兼容说明保留原 Page／HTML 的 v1 日更，不因安装新版 Skill 自动初始化或迁移。日常更新不重新做首用问卷；公共资讯规则和素材／浏览门禁继续执行。
+新实例首次使用、修改个人资料或连接动态来源时读本文件；已有工程缺少 `.daily-news/config.json` 时，依主入口的兼容说明保留原 Page／HTML 的 v1 来源审计，不因安装新版 Skill 自动初始化或迁移。日常更新不重新做首用问卷；公共资讯规则、输入审计与实际看图继续执行。
 
 ## 软件检查与独立实例
 
-先定位当前 Skill 目录和用户选定的新工作区。完整分享包包含 `SKILL.md`、采集脚本、`scripts/setup.py`、`scripts/doctor.py`、参考规则及 `assets/project-template`；模板带有 Python 流程、渲染器和 `resources/vendor/alpine.min.js`。不要复制其他用户的历史站点代替初始化。
+先定位当前 Skill 目录和用户选定的新工作区。完整分享包包含 `SKILL.md`、采集脚本、`scripts/setup.py`、`scripts/doctor.py`、参考规则及 `assets/project-template`；模板带有 Python 数据／资料检查和上传程序，旧页面工具只为历史兼容保留。不要复制其他用户的历史站点代替初始化；网站程序和数据服务独立维护，首次提交需连接并配置用户自己的接口。
 
 优先探测并使用宿主已有的 Python、Node.js 与 curl。下面的 `SKILL`、`PROJECT` 是应替换的路径说明，不是固定作者目录；用实际可用 Python 运行：
 
@@ -14,11 +14,11 @@ python3 SKILL/scripts/setup.py --workspace PROJECT
 python3 SKILL/scripts/doctor.py --project PROJECT
 ```
 
-网络诊断可额外加 `--network`；只有实际找到 Ego 命令时才传 `--ego-command`。doctor 不替用户安装软件、连接账户、托管或设置调度，也不能只凭一个命令字符串证明代理已经具备看图或浏览能力。代理须核实当前宿主工具；缺少浏览能力时只能准备材料或候选，不能伪造浏览签收。
+网络诊断可额外加 `--network`。doctor 不替用户安装软件、连接账户、托管或设置调度。数据日更无需 Ego 或浏览器，实际看图仍使用宿主可用工具，不能只凭图片格式宣称已经核对身份和画面。旧快照的浏览诊断仅在维护旧归档时使用，不作为数据提交前提。
 
 当前首发平台为 macOS，本机实测 Node.js 24.12.0、Python 3.11.8；采集器自身最低 Node.js 18+。Windows 原生流程使用到的 `fcntl` 尚待适配，Linux／WSL 等也未完成整个流程验收。安装前报告真实探测结果，不承诺尚未验证的平台或版本。
 
-setup 在新目录创建独立实例，默认通用模式、暖白日间主题和 `Asia/Shanghai` 时区。页面右上角按钮可切换黑夜主题并记住选择，两套主题覆盖整页和卡片。setup 仍默认 `light`，不需要命令行主题选项；时区仅使用上海，未提供时区选择界面。重复初始化已初始化实例不覆盖其资料；已有无关目录不能作为覆盖目标。每期的 `python3 scripts/workflow.py init` 只创建一期运行，不代替软件初始化。
+setup 在新目录创建独立数据工作区，默认通用模式和 `Asia/Shanghai` 时区；为既有配置兼容保留 `theme: light`，不提供主题或时区选择界面。它不创建线上网站、不复制服务身份或连接他人的数据库。重复初始化已初始化实例不覆盖其资料；已有无关目录不能作为覆盖目标。每期的 `python3 scripts/workflow.py init` 只创建一期运行，不代替软件初始化。
 
 ## 最多两轮的用户流程
 

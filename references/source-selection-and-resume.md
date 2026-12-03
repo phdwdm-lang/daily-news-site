@@ -16,8 +16,10 @@ Builders 在历史模式为三个 feed 分别查截止之前最后一次 GitHub 
 
 `packet --run-dir RUN` 用于定位下一步、来源和检查点。新实例按配置使用当期上下文快照；通用模式没有待办。恢复输出及快照可能包含私人信息，仅在本实例使用，不复制到共享包或公开日志。初次编辑仍须完整读公开资讯来源，不以恢复摘要替代正文；个人参考只读已确认资料和用户选定范围，不因恢复而扫描更多会话。
 
-依次登记 `inputs → editorial → media → audit → preview → review → published`；用 `checkpoint --run-dir RUN --phase 阶段` 并传入该阶段真实 issue、工作稿、审计或候选。完整命令与恢复实例见项目 `验收与运行说明/断点续跑.md`。素材、审计、浏览和提交阶段调用现有真实门禁，不能以状态标志制造通过。
+新运行 CLI 默认数据交付，依次登记 `inputs → editorial → media → audit → prepared → submitted`；用 `checkpoint --run-dir RUN --phase 阶段` 并传入该阶段真实 issue、工作稿、审计。`prepared` 与 `submitted` 都需要 `--bundle-dir RUN/prepared`，提交阶段读取上传器实际保存的 `receipt.json`；可用 `--receipt PATH` 指定回执位置。缺少真实数据包或匹配回执不能登记完成，不以状态标志制造通过。
 
-来源、上下文、稿件、素材、审计或模板的摘要变化，会使所属阶段及后续阶段失效。资料／配置改变或取得本次动态来源后，用 `context_profile.py snapshot --run-dir RUN --refresh` 刷新快照，再重走失效阶段。旧实例的 v1 Page／HTML 审计仍按其原规则读取，不把旧任务改标为新确认资料。
+来源、上下文、稿件、素材、审计或数据包的摘要变化，会使所属阶段及后续阶段失效。资料／配置改变或取得本次动态来源后，用 `context_profile.py snapshot --run-dir RUN --refresh` 刷新快照，再重走失效阶段。v1 Page／HTML 与 v2 快照都可用于数据输入审计；旧任务不改标为新确认资料。网站模板不属于日更输入。
 
-候选保存在本次运行目录的 `previews/`，签收引用该持久路径，避免临时目录清理后无法恢复。状态与事件记录只帮助定位，不是浏览证据。线上上传独立于本地 published 检查点，仅在本实例选择并配置线上更新后执行，还须核验真实线上版本。定时运行依赖本机、App 与浏览工具可用，读取或验收失败时保留上一版并报告；新实例不继承别人的调度。
+已有运行缺少 `delivery` 时继续旧快照协议；需要维护旧归档时显式 `init --delivery snapshot`，保持 `inputs → editorial → media → audit → preview → review → published` 及原浏览签收，不把旧记录迁成 API 提交。历史候选继续保存在本运行 `previews/`，签收引用持久路径。
+
+数据日更不生成 HTML，不要求浏览器；实际取图来源若需要动态页面，可用宿主可用工具辅助读取，不绑定 Ego。定时运行仍依赖本机、App、采集/看图能力与实例数据 API；读取、审计或上传失败时保留上一版并报告，新实例不继承别人的调度。

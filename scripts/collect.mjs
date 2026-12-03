@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { collectBuilders } from './builders-source.mjs';
 import { collectProducts, resolveSelection } from './products-source.mjs';
 
-export async function collectInputs({ outputDir, date, timezone = 'Asia/Shanghai', mode }) {
+export async function collectInputs({ outputDir, date, fetchImpl = globalThis.fetch, timezone = 'Asia/Shanghai', mode }) {
   if (!outputDir) throw new Error('outputDir is required');
   const selection = resolveSelection({ date, timezone, mode });
   date = selection.date;
@@ -15,13 +15,15 @@ export async function collectInputs({ outputDir, date, timezone = 'Asia/Shanghai
   const marker = path.join(root, 'run.json');
   try { await fs.access(marker); throw new Error('运行目录已有 run.json，请使用新目录，保留原始输入。'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const run = { schema_version: 1, started_at: new Date().toISOString(), date, timezone, selection,
+  const run = { schema_version: 1, id: path.basename(root), delivery: 'data', editorial_contract_version: 1, output_contract_version: 1, title_contract_version: 1, estimate_contract_version: 1, presentation_contract_version: 2, reading_contract_version: 1, people_posts_version: 1, personal_review_contract_version: 1, task_reference_contract_version: 1, started_at: new Date().toISOString(), date, timezone, selection,
     status: 'collecting', implementation: 'daily-news-site-independent', branches: {} };
+  run.interest_selection_version = 1;
+  run.feed_content_version = 1;
   await fs.writeFile(marker, JSON.stringify(run, null, 2) + '\n');
   const names = ['builders', 'products'];
   const results = await Promise.allSettled([
-    collectBuilders({ outputDir: path.join(root, 'builders'), date, timezone, mode: selection.mode }),
-    collectProducts({ outputDir: path.join(root, 'products'), date, timezone, mode: selection.mode }),
+    collectBuilders({ outputDir: path.join(root, 'builders'), date, timezone, mode: selection.mode, fetchImpl }),
+    collectProducts({ outputDir: path.join(root, 'products'), date, timezone, mode: selection.mode, fetchImpl }),
   ]);
   for (let i = 0; i < results.length; i++) {
     const result = results[i];
@@ -36,7 +38,7 @@ export async function collectInputs({ outputDir, date, timezone = 'Asia/Shanghai
   const states = Object.values(run.branches).map(branch => branch.status);
   run.status = states.every(state => state === 'failed') ? 'failed'
     : states.some(state => state !== 'returned') ? 'partial' : 'inputs-returned';
-  run.next = '读取各来源实际状态并检查完整性；读取指定待办；形成工作稿和当期数据，再完成候选验收。此状态不是网站已发布。';
+  run.next = '检查各来源全文范围及所选个人参考；先在工作稿按具体功能、用户任务或设计启发比较候选并记录取舍，再定栏目和当期数据，完成输入审计与数据提交。此状态不是网站已发布，不要求日更HTML或Ego。';
   await fs.writeFile(marker, JSON.stringify(run, null, 2) + '\n');
   return run;
 }

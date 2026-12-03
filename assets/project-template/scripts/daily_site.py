@@ -30,6 +30,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ASSETS_ROOT = PROJECT_ROOT / "resources"
 DEFAULT_SITE_ROOT = PROJECT_ROOT / "site"
 ISSUE_ZONE = timezone(timedelta(hours=8))
+LEAD_ESTIMATE_SCOPE = "初步了解，不含安装、实测或深研"
 
 
 class ValidationError(ValueError):
@@ -171,6 +172,16 @@ def image_size(path: Path) -> tuple[int, int]:
         raise ValidationError(f"图片头损坏：{path.name}") from exc
 
 
+def podcast_entries(issue):
+    """Keep the first episode readable by clients with the single-episode schema."""
+    first = issue.get("podcast")
+    more = array(issue.get("additional_podcasts", []), "additional_podcasts")
+    require("additional_podcasts" not in issue or issue.get("feed_content_version") == 1,
+            "新增播客需使用本期 Feed 协议")
+    require(first is not None or not more, "有后续播客时须保留首集")
+    return ([obj(first, "podcast")] if first is not None else []) + [obj(p, "additional_podcasts[]") for p in more]
+
+
 def publication(value: Any, day: date, context: str) -> None:
     if value is None:
         return
@@ -193,6 +204,50 @@ def publication(value: Any, day: date, context: str) -> None:
             source_url(record["url"], context + ".url")
 
 
+def validate_builder_post_copy(builder: dict, context: str, required: bool = False) -> None:
+    records = (builder.get("publication") or {}).get("posts") or []
+    if not required and not any("paragraphs" in record for record in records):
+        return
+    require(bool(records), context + " 缺少逐条原帖")
+    urls = []
+    combined = []
+    for record in records:
+        urls.append(source_url(record.get("url"), context + ".publication.posts.url"))
+        label = context + ".publication.posts.paragraphs"
+        copy = array(record.get("paragraphs"), label)
+        require(bool(copy), label + " 不能为空")
+        combined.extend(string(paragraph, label) for paragraph in copy)
+    links_by_url = [row["url"] for row in builder["links"]]
+    require(len(set(urls)) == len(urls) == len(links_by_url) and set(urls) == set(links_by_url),
+            context + " 逐帖正文须对应每条原帖")
+    require(combined == builder["paragraphs"], context + " 合并正文须按原顺序保留所有逐帖正文")
+
+
+def validate_estimate(estimate: Any, context: str) -> None:
+    estimate = obj(estimate, context)
+    for key in ("min", "max"):
+        require(type(estimate.get(key)) is int and estimate[key] > 0,
+                context + f".{key} 必须是正整数")
+    require(estimate["max"] >= estimate["min"],
+            context + ".max 不能小于 min")
+    require(estimate.get("scope") == LEAD_ESTIMATE_SCOPE,
+            context + ".scope 必须是「" + LEAD_ESTIMATE_SCOPE + "」")
+
+
+def validate_lead(value: Any, context: str) -> None:
+    """Check the optional lightweight lead contract, not its editorial quality."""
+    value = obj(value, context)
+    for key in ("what", "interest"):
+        string(value.get(key), context + "." + key)
+    require(value.get("status") == "not_deeply_researched",
+            context + ".status 必须标明 not_deeply_researched")
+    validate_estimate(value.get("estimated_minutes"), context + ".estimated_minutes")
+    for limitation in array(value.get("limitations"), context + ".limitations"):
+        string(limitation, context + ".limitations[]")
+    if "relation" in value:
+        string(value["relation"], context + ".relation")
+
+
 def validate_issue(issue: Any, assets_root: Path = DEFAULT_ASSETS_ROOT) -> dict[str, Path]:
     issue = obj(issue, "issue")
     require(type(issue.get("schema_version")) is int and issue["schema_version"] == 1,
@@ -202,7 +257,9 @@ def validate_issue(issue: Any, assets_root: Path = DEFAULT_ASSETS_ROOT) -> dict[
     assets: dict[str, Path] = {}
     populated = False
     product_sources: set[tuple[str, str]] = set()
-    require(len(product.get("featured", [])) <= 4, "本期重点最多四条，不凑数")
+    featured_by_id = {row.get("candidate_id"): row for row in product.get("featured", []) if row.get("candidate_id")}
+    limit = 5 if issue.get("interest_selection_version") == 1 else 4
+    require(len(product.get("featured", [])) <= limit, f"兴趣线索最多 {limit} 条")
 
     def image(value: Any, context: str) -> None:
         if value is None:
@@ -244,8 +301,15 @@ def validate_issue(issue: Any, assets_root: Path = DEFAULT_ASSETS_ROOT) -> dict[
                 string(item.get(key), context + "." + key)
             item_source = source_url(item.get("url"), context + ".url")
             normalized_source = (item_source.rstrip("/"), item["title"].strip())
-            require(normalized_source not in product_sources, context + " 与其他栏目完全重复；同一资讯只能属于一个栏目")
+            reference = category == "personal" and item.get("candidate_ref")
+            if reference:
+                require(reference in featured_by_id and item_source == featured_by_id[reference]["url"], "个人关联引用必须对应真实顶部候选")
+            require(reference or normalized_source not in product_sources, context + " 与其他栏目完全重复；同一资讯只能属于一个主栏目")
             product_sources.add(normalized_source)
+            if "sources" in item:
+                links(item["sources"], context + ".sources")
+            if "lead" in item:
+                validate_lead(item["lead"], context + ".lead")
             if category == "featured":
                 display = obj(item.get("display"), context + ".display")
                 points = array(display.get("points"), context + ".display.points")
@@ -284,19 +348,35 @@ def validate_issue(issue: Any, assets_root: Path = DEFAULT_ASSETS_ROOT) -> dict[
             assets[name] = path
         require("publication" in builder, context + ".publication 必须是时间对象或 null")
         publication(builder["publication"], day, context + ".publication")
-    podcast = issue.get("podcast")
+        validate_builder_post_copy(builder, context, required=issue.get("reading_contract_version") == 1)
+    import design_contract
+    def design_avatar(value, context):
+        name, path = local_asset(value, assets_root, context)
+        image_size(path); assets[name] = path
+    populated = design_contract.validate(issue, image, design_avatar) or populated
     require("podcast" in issue, "podcast 必须是对象或 null")
-    if podcast is not None:
-        podcast = obj(podcast, "podcast")
+    from_feed = issue.get("feed_content_version") == 1
+    for podcast in podcast_entries(issue):
         populated = True
         for key in ("title", "title_zh", "series", "lead"):
-            string(podcast.get(key), "podcast." + key)
-        paragraphs(podcast.get("paragraphs"), "podcast.paragraphs")
-        links(podcast.get("links"), "podcast.links")
+            string(podcast.get(key), "podcast." + key, blank=from_feed and key in ("series", "lead"))
+        if not from_feed or array(podcast.get("paragraphs"), "podcast.paragraphs"):
+            paragraphs(podcast.get("paragraphs"), "podcast.paragraphs")
+        if not from_feed or array(podcast.get("links"), "podcast.links"):
+            links(podcast.get("links"), "podcast.links")
         require("publication" in podcast, "podcast.publication 必须是时间对象或 null")
         publication(podcast["publication"], day, "podcast.publication")
     if "source_note" in issue:
         string(issue["source_note"], "source_note", blank=True)
+    import reading_contract
+    reading_contract.validate(issue)
+    for identity, _, picture in reading_contract.images(issue):
+        source_url(picture.get("source_url"), identity + ".source_url")
+        image(picture, identity)
+    if reading_contract.enabled(issue):
+        require(len(assets) <= 500, "单期最多可提交 500 个引用素材")
+        for name, file in assets.items():
+            require(file.stat().st_size <= 16 * 1024 * 1024, "单个素材超过 16 MiB：" + name)
     require(populated, "整期内容为空，拒绝替换当前网站")
     return assets
 
